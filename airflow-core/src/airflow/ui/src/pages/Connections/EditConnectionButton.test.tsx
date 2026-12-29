@@ -26,27 +26,27 @@ import { formatJsonText } from "src/utils/formatJsonText";
 
 import adminLocale from "../../../public/i18n/locales/en/admin.json";
 import EditConnectionButton from "./EditConnectionButton";
-import { connection } from "./EditConnectionButton.test.setup";
-
-const { mutate } = vi.hoisted(() => ({ mutate: vi.fn() }));
+import {
+  connection,
+  type connectionMeta,
+  expectExtraUpdate,
+  openChoices,
+  mutate,
+  save,
+} from "./EditConnectionButton.test.setup";
 
 vi.mock("openapi/queries", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useConnectionServicePatchConnection: () => ({ isPending: false, mutate }),
 }));
 
-let withIntegerArray = false;
-let withAccountField = false;
-let accountType: string | undefined;
-let withRegionField = false;
-let regionDefault: string | null = null;
+let provider: Parameters<typeof connectionMeta>[0];
 
 vi.mock("src/queries/useConnectionTypeMeta", async () => {
   const { connectionMeta } = await import("./EditConnectionButton.test.setup");
 
   return {
-    useConnectionTypeMeta: () =>
-      connectionMeta({ accountType, regionDefault, withAccountField, withIntegerArray, withRegionField }),
+    useConnectionTypeMeta: () => connectionMeta(provider),
   };
 });
 vi.mock(
@@ -55,38 +55,21 @@ vi.mock(
 );
 vi.mock("src/queries/useConfig.tsx", () => ({ useConfig: () => false }));
 
-const openEditor = async (extra = connection.extra) => {
-  render(<EditConnectionButton connection={{ ...connection, extra }} disabled={false} />, {
-    wrapper: Wrapper,
-  });
+const editorView = (extra = connection.extra, host = connection.host) => (
+  <EditConnectionButton connection={{ ...connection, extra, host }} disabled={false} />
+);
+const openEditor = (extra = connection.extra) => {
+  render(editorView(extra), { wrapper: Wrapper });
   fireEvent.click(screen.getByRole("button"));
 
   return screen.findByDisplayValue("old");
-};
-
-const expectExtraUpdate = (extra: unknown) => {
-  expect(mutate).toHaveBeenCalledWith(
-    expect.objectContaining({
-      requestBody: expect.objectContaining({ extra }) as unknown,
-      updateMask: ["extra"],
-    }),
-  );
-};
-
-const save = async () => {
-  const button = screen.getByRole("button", { name: /save/iu });
-
-  await waitFor(() => expect(button).toBeEnabled());
-  fireEvent.click(button);
-  await waitFor(() => expect(mutate).toHaveBeenCalledOnce());
 };
 
 describe("EditConnectionButton", () => {
   it.each(["{}", "", '{"region":"us"}'])(
     "keeps the requested Extra after repairing malformed JSON with %s",
     async (value) => {
-      withRegionField = true;
-      regionDefault = "eu";
+      provider = { regionDefault: "eu", withRegionField: true };
       await openEditor("broken");
       const input = await screen.findByDisplayValue("broken");
 
@@ -98,7 +81,7 @@ describe("EditConnectionButton", () => {
     },
   );
   it("clears invalid provider fields when switching connection types", async () => {
-    withAccountField = true;
+    provider = { withAccountField: true };
     await openEditor("{}");
     const input = await screen.findByRole("spinbutton");
 
@@ -112,11 +95,7 @@ describe("EditConnectionButton", () => {
   });
   beforeEach(() => {
     mutate.mockClear();
-    withIntegerArray = false;
-    withAccountField = false;
-    accountType = undefined;
-    withRegionField = false;
-    regionDefault = null;
+    provider = {};
     i18n.addResourceBundle("en", "admin", adminLocale, true, true);
   });
 
@@ -140,7 +119,7 @@ describe("EditConnectionButton", () => {
   });
 
   it.each(["", null, "{}"])("keeps provider defaults out of an empty extra (%s)", async (extra) => {
-    withRegionField = true;
+    provider = { withRegionField: true };
     const description = await openEditor(extra);
 
     expect(document.querySelector<HTMLInputElement>("#element_region")).toHaveValue("");
@@ -157,8 +136,7 @@ describe("EditConnectionButton", () => {
   });
 
   it("does not save the provider default after reverting a field edit", async () => {
-    withRegionField = true;
-    regionDefault = "eu";
+    provider = { regionDefault: "eu", withRegionField: true };
     const description = await openEditor(null);
     const region = await screen.findByDisplayValue("eu");
 
@@ -174,7 +152,7 @@ describe("EditConnectionButton", () => {
   });
 
   it("saves a provider field entered into an empty extra", async () => {
-    withRegionField = true;
+    provider = { withRegionField: true };
     await openEditor(null);
     const region = document.querySelector<HTMLInputElement>("#element_region") as HTMLInputElement;
 
@@ -186,7 +164,7 @@ describe("EditConnectionButton", () => {
   });
 
   it("includes extra when a provider field changes", async () => {
-    withRegionField = true;
+    provider = { withRegionField: true };
     await openEditor('{"account_id":1234567890123456789,"region":"eu"}');
     const region = await screen.findByDisplayValue("eu");
 
@@ -217,7 +195,7 @@ describe("EditConnectionButton", () => {
   });
 
   it("prevents native stepping of an unsafe ID without blocking direct edits", async () => {
-    withAccountField = true;
+    provider = { withAccountField: true };
     await openEditor();
     const input = await screen.findByDisplayValue("1234567890123456789");
 
@@ -232,7 +210,7 @@ describe("EditConnectionButton", () => {
   });
 
   it("does not send a rounded provider integer after focus and blur", async () => {
-    withAccountField = true;
+    provider = { withAccountField: true };
     const description = await openEditor();
     const input = await screen.findByDisplayValue("1234567890123456789");
 
@@ -243,8 +221,28 @@ describe("EditConnectionButton", () => {
     expect(mutate).toHaveBeenCalledWith(expect.objectContaining({ updateMask: ["description"] }));
   });
 
+  it.each(["[]", '["x"]', "[12]"])(
+    "preserves digits when replacing %s through the same editor",
+    async (ids) => {
+      await openEditor(`{"ids":${ids}}`);
+      const editor = await screen.findByDisplayValue(/^\[/u);
+
+      fireEvent.change(editor, { target: { value: "[]" } });
+      expect(editor).toBeInTheDocument();
+      fireEvent.change(editor, { target: { value: "[1234567890123456789]" } });
+      await save();
+      expect(mutate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requestBody: expect.objectContaining({
+            extra: expect.stringContaining("1234567890123456789") as unknown,
+          }) as unknown,
+        }),
+      );
+    },
+  );
+
   it("rejects a fraction even when its JS value rounds to an integer", async () => {
-    withAccountField = true;
+    provider = { withAccountField: true };
     const description = await openEditor('{"account_id":42}');
 
     fireEvent.change(description, { target: { value: "changed" } });
@@ -257,8 +255,36 @@ describe("EditConnectionButton", () => {
     await save();
   });
 
+  it.each(["1234567890123456789", '"1234567890123456789"', '{"id":1234567890123456789,"tag":"a,b"}'])(
+    "preserves an existing choice %s when adding another",
+    async (item) => {
+      provider = { withChoices: true };
+      await openEditor(`{"ids":[${item}]}`);
+
+      expect(screen.getByText(item.replaceAll(/^"|"$/gu, ""))).toBeVisible();
+      openChoices();
+      fireEvent.click(await screen.findByText("One"));
+      await save();
+
+      expectExtraUpdate(formatJsonText(`{"ids":[${item},1]}`));
+    },
+  );
+
+  it("keeps the original tokens without offering equivalent choices twice", async () => {
+    provider = { withChoices: true };
+    await openEditor('{"ids":[1.0,{"b":2,"a":1}]}');
+
+    openChoices();
+    expect(await screen.findByText("2")).toBeVisible();
+    expect(screen.queryAllByRole("option")).toHaveLength(1);
+    expect(screen.getByText("One")).toBeVisible();
+    fireEvent.click(screen.getByText("2"));
+    await save();
+    expectExtraUpdate(formatJsonText('{"ids":[1.0,{"b":2,"a":1},2]}'));
+  });
+
   it("accepts an explicit empty array for a required integer array", async () => {
-    withIntegerArray = true;
+    provider = { withIntegerArray: true };
     await openEditor('{"ids":[42]}');
     fireEvent.change(await screen.findByDisplayValue(/^\[/u), { target: { value: "[]" } });
     await save();
@@ -266,7 +292,7 @@ describe("EditConnectionButton", () => {
   });
 
   it("checks integer array items before rounding", async () => {
-    withIntegerArray = true;
+    provider = { withIntegerArray: true };
     await openEditor('{"ids":[42]}');
     const input = await screen.findByDisplayValue(/^\[ 42 \]$/u);
 
@@ -277,8 +303,7 @@ describe("EditConnectionButton", () => {
   });
 
   it.each([false, true])("checks raw JSON for fractional integers (array: %s)", async (array) => {
-    withAccountField = !array;
-    withIntegerArray = array;
+    provider = { withAccountField: !array, withIntegerArray: array };
     await openEditor(array ? '{"ids":[42]}' : '{"account_id":42}');
     fireEvent.click(screen.getByText("Extra Fields JSON"));
     const json = await screen.findByDisplayValue(/"[^"]+": (?:42|\[)/u);
@@ -294,8 +319,7 @@ describe("EditConnectionButton", () => {
   it.each([false, true])(
     "corrects a fractional JSON value in the provider field (array: %s)",
     async (array) => {
-      withAccountField = !array;
-      withIntegerArray = array;
+      provider = { withAccountField: !array, withIntegerArray: array };
       await openEditor(array ? '{"ids":[42]}' : '{"account_id":42}');
       fireEvent.click(screen.getByText("Extra Fields JSON"));
       const json = await screen.findByDisplayValue(/"[^"]+": (?:42|\[)/u);
@@ -318,7 +342,7 @@ describe("EditConnectionButton", () => {
   );
 
   it("keeps malformed JSON until the user repairs it", async () => {
-    withAccountField = true;
+    provider = { withAccountField: true };
     await openEditor('{"account_id":42}');
     fireEvent.click(screen.getByText("Extra Fields JSON"));
     const json = await screen.findByLabelText("extra");
@@ -334,7 +358,7 @@ describe("EditConnectionButton", () => {
   });
 
   it("keeps a numeric error when a sibling field changes", async () => {
-    withAccountField = true;
+    provider = { withAccountField: true };
     await openEditor('{"account_id":42,"region":"east"}');
     const input = await screen.findByDisplayValue("42");
 
@@ -349,7 +373,7 @@ describe("EditConnectionButton", () => {
   });
 
   it("discards an invalid number draft after fixing it through JSON", async () => {
-    withAccountField = true;
+    provider = { withAccountField: true };
     await openEditor();
     const input = await screen.findByDisplayValue("1234567890123456789");
 
@@ -375,9 +399,27 @@ describe("EditConnectionButton", () => {
     expectExtraUpdate(expect.stringContaining("1234567890123456789") as unknown);
   });
 
+  it("keeps nested IDs intact when editing an inferred object", async () => {
+    await openEditor('{"config":{"id":1234567890123456789,"x":1}}');
+    const input = await screen.findByDisplayValue(/^\{ "id"/u);
+
+    expect(input).toHaveValue(formatJsonText('{"id":1234567890123456789,"x":1}'));
+    fireEvent.change(input, { target: { value: '{"id":1234567890123456789,"x":2}' } });
+    await save();
+    expectExtraUpdate(formatJsonText('{"config":{"id":1234567890123456789,"x":2}}'));
+  });
+
+  it("preserves a large ID when editing an array", async () => {
+    await openEditor('{"ids":[1234567890123456789,2]}');
+    const editor = await screen.findByDisplayValue(/^\[ 1234567890123456789, 2 \]$/u);
+
+    fireEvent.change(editor, { target: { value: "[1234567890123456789,3]" } });
+    await save();
+    expectExtraUpdate(expect.stringContaining("1234567890123456789") as unknown);
+  });
+
   it.each([false, true])("saves an explicit JSON default after a field edit: %s", async (edited) => {
-    withRegionField = true;
-    regionDefault = "eu";
+    provider = { regionDefault: "eu", withRegionField: true };
     await openEditor(null);
     if (edited) {
       fireEvent.change(await screen.findByDisplayValue("eu"), { target: { value: "us" } });
@@ -396,7 +438,7 @@ describe("EditConnectionButton", () => {
     [true, "01234567890123456788"],
     [false, "01234567890123456788"],
   ] as const)("saves exact digits for declared field %s and input %s", async (declared, digits) => {
-    withAccountField = declared;
+    provider = { withAccountField: declared };
     await openEditor();
     const input = await screen.findByDisplayValue("1234567890123456789");
 
@@ -422,8 +464,20 @@ describe("EditConnectionButton", () => {
     expectExtraUpdate('{\n  "account_id": 1234567890123456789,\n  "region": "eu"\n}');
   });
 
+  it("clears an optional array error when the field is emptied", async () => {
+    provider = { withRegionField: true };
+    await openEditor('{"ids":[1],"region":"eu"}');
+    const ids = await screen.findByDisplayValue(/^\[/u);
+
+    fireEvent.change(ids, { target: { value: "[" } });
+    fireEvent.change(ids, { target: { value: "" } });
+    fireEvent.change(await screen.findByDisplayValue("eu"), { target: { value: "us" } });
+    await save();
+    expectExtraUpdate(expect.stringContaining('"ids": null') as unknown);
+  });
+
   it("restores the original integer when the user reenters the same JSON", async () => {
-    withAccountField = true;
+    provider = { withAccountField: true };
     const description = await openEditor('{"account_id":42}');
     const input = await screen.findByDisplayValue("42");
 
@@ -444,8 +498,7 @@ describe("EditConnectionButton", () => {
   });
 
   it.each([false, true])("does not restore deleted Extra when editing a sibling: %s", async (editRegion) => {
-    withRegionField = true;
-    regionDefault = "eu";
+    provider = { regionDefault: "eu", withRegionField: true };
     await openEditor('{"account_id":1234567890123456789,"region":"eu"}');
     fireEvent.click(screen.getByText("Extra Fields JSON"));
     const json = await screen.findByLabelText("extra");
@@ -470,17 +523,12 @@ describe("EditConnectionButton", () => {
     fireEvent.change(editor, { target: { value: "broken" } });
     fireEvent.blur(editor);
     await save();
-    expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        requestBody: expect.objectContaining({ extra: undefined }) as unknown,
-        updateMask: ["description"],
-      }),
-    );
+    expectExtraUpdate(undefined, ["description"]);
   });
   it.each(["{}", '{"account_id":42}'])(
     "blocks invalid JSON after switching from %s to a type without defaults",
     async (initial) => {
-      withAccountField = initial !== "{}";
+      provider = { withAccountField: initial !== "{}" };
       await openEditor(initial);
       fireEvent.click(screen.getByText("Extra Fields JSON"));
       const input = await screen.findByLabelText("extra");
@@ -500,11 +548,7 @@ describe("EditConnectionButton", () => {
   );
 
   it("keeps the draft and original update mask when the list refreshes", async () => {
-    const initial = { ...connection, extra: "{}" };
-    const view = (host: string) => (
-      <EditConnectionButton connection={{ ...initial, host }} disabled={false} />
-    );
-    const { rerender } = render(view("original"), { wrapper: Wrapper });
+    const { rerender } = render(editorView("{}", "original"), { wrapper: Wrapper });
 
     fireEvent.click(screen.getByRole("button"));
     const description = await screen.findByDisplayValue("old");
@@ -515,22 +559,17 @@ describe("EditConnectionButton", () => {
 
     fireEvent.change(input, { target: { value: '{"id":' } });
     fireEvent.blur(input);
-    rerender(view("refreshed"));
+    rerender(editorView("{}", "refreshed"));
     expect(screen.getByRole("button", { name: /save/iu })).toBeDisabled();
     fireEvent.change(input, { target: { value: '{"id":7}' } });
     fireEvent.blur(input);
-    rerender(view("refreshed-again"));
+    rerender(editorView("{}", "refreshed-again"));
     await save();
-    expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        requestBody: expect.objectContaining({ extra: '{\n  "id": 7\n}' }) as unknown,
-        updateMask: ["extra", "description"],
-      }),
-    );
+    expectExtraUpdate(formatJsonText('{"id":7}'), ["extra", "description"]);
   });
 
   it("shows provider fields after repairing previously malformed Extra", async () => {
-    withAccountField = true;
+    provider = { withAccountField: true };
     await openEditor("broken");
     const input = await screen.findByDisplayValue("broken");
 
@@ -551,8 +590,7 @@ describe("EditConnectionButton", () => {
   ])("preserves digits in %s or string fields when editing %s", async (type, initial, ...edit) => {
     const [value, expected = value] = edit;
 
-    withAccountField = true;
-    accountType = type;
+    provider = { accountType: type, withAccountField: true };
     await openEditor(`{"account_id":${initial}}`);
     const input = await screen.findByDisplayValue((_, element) => element?.id === "element_account_id");
 

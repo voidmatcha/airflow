@@ -147,7 +147,9 @@ export const FieldSelector = ({ name, namespace = "default", onUpdate }: Flexibl
   } else if (
     namespace === "connection" &&
     fieldType === "array" &&
-    (param.schema.items?.type === "number" || param.schema.items?.type === "integer")
+    (param.schema.items?.type === "number" ||
+      param.schema.items?.type === "integer" ||
+      param.schema.items?.type === undefined)
   ) {
     return <FieldAdvancedArray name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else if (isFieldArray(fieldType, param.schema)) {

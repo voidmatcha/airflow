@@ -21,46 +21,45 @@ import { useTranslation } from "react-i18next";
 
 import type { ParamValue } from "src/queries/useDagParams";
 import { paramPlaceholder, useParamStore } from "src/queries/useParamStore";
+import { jsonFields } from "src/utils/formatJsonText";
 
 import type { FlexibleFormElementProps } from ".";
 import { getEnumValueKey, lookupValuesDisplay } from "./getEnumValueKey";
 
-const labelLookup = (key: string, valuesDisplay: Record<string, string> | undefined): string =>
-  lookupValuesDisplay(key, valuesDisplay) ?? key;
-
 export const FieldMultiSelect = ({ name, namespace = "default", onUpdate }: FlexibleFormElementProps) => {
   const { t: translate } = useTranslation("components");
-  const { disabled, paramsDict, setParamsDict } = useParamStore(namespace);
+  const { disabled, fields, paramsDict, setParamsDict } = useParamStore(namespace);
   const param = paramsDict[name] ?? paramPlaceholder;
 
   const choices = (param.schema.examples ?? param.schema.enum)?.filter((value) => value !== null) ?? [];
 
-  const toOption = (value: ParamValue) => ({
-    label: labelLookup(getEnumValueKey(value), param.schema.values_display),
-    value: getEnumValueKey(value),
-  });
+  // Keep each selected token with its option so removing or adding a choice preserves the others.
+  const raw = fields?.get(name);
+  const items = raw?.startsWith("[") ? jsonFields(raw) : undefined;
+  const toOption = (value: ParamValue, text = JSON.stringify(value)) => {
+    const key = getEnumValueKey(value);
+    // Match equivalent choices by their canonical key, independently of the JSON sent on save.
+    const identity =
+      fields && typeof value === "number" && Math.abs(value) >= Number.MAX_SAFE_INTEGER ? text : key;
+    const display = fields && typeof value !== "string" && text !== JSON.stringify(value) ? text : key;
+    const label = lookupValuesDisplay(identity, param.schema.values_display) ?? display;
 
-  const selectedOptions = Array.isArray(param.value) ? param.value.map(toOption) : [];
+    return { label, original: value, text, value: fields ? `${typeof value}:${identity}` : key };
+  };
+  const selectedOptions = Array.isArray(param.value)
+    ? param.value.map((value, index) => toOption(value, items?.get(String(index))))
+    : [];
 
-  const handleChange = (
-    updatedOptions: MultiValue<{
-      label: string;
-      value: string;
-    }>,
-  ) => {
-    // "undefined" values are removed from params, so we set it to null to avoid falling back to Dag defaults.
-    // Map option keys back to the original typed choices so backend validation receives the correct types.
-    const newValueArray = updatedOptions.length
-      ? updatedOptions.map(
-          (option) => choices.find((choice) => getEnumValueKey(choice) === option.value) ?? option.value,
-        )
-      : null;
+  const handleChange = (updatedOptions: MultiValue<ReturnType<typeof toOption>>) => {
+    const newValueArray = updatedOptions.length ? updatedOptions.map((option) => option.original) : null;
 
     if (paramsDict[name]) {
       paramsDict[name].value = newValueArray;
     }
-    setParamsDict(paramsDict);
-    onUpdate(String(updatedOptions.map((option) => option.value)));
+    const values = updatedOptions.map((option) => (fields ? option.text : option.value));
+
+    setParamsDict(paramsDict, fields && newValueArray ? { name, text: `[${values.join(",")}]` } : undefined);
+    onUpdate(String(values));
   };
 
   return (
@@ -77,7 +76,7 @@ export const FieldMultiSelect = ({ name, namespace = "default", onUpdate }: Flex
       menuPosition="fixed"
       name={`element_${name}`}
       onChange={handleChange}
-      options={choices.map(toOption)}
+      options={choices.map((value) => toOption(value))}
       placeholder={translate("flexibleForm.placeholderMulti")}
       size="sm"
       value={selectedOptions}

@@ -18,12 +18,13 @@
  */
 import type { ParamValue } from "src/queries/useDagParams";
 import { paramPlaceholder, useParamStore } from "src/queries/useParamStore";
+import { formatJsonText } from "src/utils/formatJsonText";
 
 import type { FlexibleFormElementProps } from ".";
 import { JsonEditor } from "../JsonEditor";
 
 export const FieldObject = ({ name, namespace = "default", onUpdate }: FlexibleFormElementProps) => {
-  const { disabled, paramsDict, setParamsDict } = useParamStore(namespace);
+  const { disabled, fields, paramsDict, setParamsDict } = useParamStore(namespace);
   const param = paramsDict[name] ?? paramPlaceholder;
 
   const handleChange = (value: string) => {
@@ -35,19 +36,21 @@ export const FieldObject = ({ name, namespace = "default", onUpdate }: FlexibleF
         paramsDict[name].value = parsedValue;
       }
 
-      setParamsDict(paramsDict);
+      setParamsDict(paramsDict, fields && value ? { name, text: value } : undefined);
       onUpdate(value);
     } catch (_error) {
       onUpdate("", _error);
     }
   };
 
+  const raw = fields?.get(name);
+
   return (
     <JsonEditor
       editable={!disabled}
       id={`element_${name}`}
       onChange={handleChange}
-      value={JSON.stringify(param.value ?? {}, undefined, 2)}
+      value={raw && raw !== "null" ? formatJsonText(raw) : JSON.stringify(param.value ?? {}, undefined, 2)}
     />
   );
 };

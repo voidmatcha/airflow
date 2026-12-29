@@ -58,16 +58,22 @@ export const formatJsonText = (text: string): string => {
   return result;
 };
 
-// Keep the value tokens of each top-level field. A provider form edits one field at a time,
+// Keep the value tokens of each top-level field or array item. A provider form edits one field at a time,
 // and serializing the other fields through JS numbers can change their values.
 export const jsonFields = (text: string) => {
   const tokens = text.match(TOKEN) ?? [];
   const fields = new Map<string, string>();
+  const array = tokens[0] === "[";
   let depth = 0;
-  let start = 0;
+  let start = array ? 1 : 0;
 
   for (const [index, token] of tokens.entries()) {
-    if (depth === 1 && token === ":") {
+    if (array && depth === 1 && (token === "," || token === "]")) {
+      if (start < index) {
+        fields.set(String(fields.size), tokens.slice(start, index).join(""));
+      }
+      start = index + 1;
+    } else if (depth === 1 && token === ":") {
       start = index + 1;
     } else if (depth === 1 && (token === "," || token === "}") && start > 0) {
       fields.set(JSON.parse(tokens[start - 2] ?? "") as string, tokens.slice(start, index).join(""));
