@@ -16,7 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useDisclosure } from "@chakra-ui/react";
+import { useState } from "react";
+
 import { useTranslation } from "react-i18next";
 import { FiEdit } from "react-icons/fi";
 
@@ -25,6 +26,7 @@ import type { VariableResponse } from "openapi/requests/types.gen";
 import { IconButton, Modal } from "src/system-components";
 
 import { useEditVariable } from "src/queries/useEditVariable";
+import { formatJsonText } from "src/utils/formatJsonText";
 
 import type { VariableBody } from "./VariableForm";
 import VariableForm from "./VariableForm";
@@ -36,17 +38,19 @@ type Props = {
 
 const formatValue = (value: string): string => {
   try {
-    const parsed: unknown = JSON.parse(value);
-
-    return JSON.stringify(parsed, undefined, 2);
+    return formatJsonText(value);
   } catch {
     return value;
   }
 };
 
-const EditVariableButton = ({ disabled, variable }: Props) => {
+const EditVariableButton = ({ disabled, variable: current }: Props) => {
   const { t: translate } = useTranslation("admin");
-  const { onClose, onOpen, open } = useDisclosure();
+  const [editing, setEditing] = useState<VariableResponse>();
+  const variable = editing ?? current;
+  const open = editing !== undefined;
+  const onClose = () => setEditing(undefined);
+  const onOpen = () => setEditing(current);
 
   const initialVariableValue: VariableBody = {
     description: variable.description ?? "",
@@ -69,7 +73,13 @@ const EditVariableButton = ({ disabled, variable }: Props) => {
         <FiEdit />
       </IconButton>
 
-      <Modal onOpenChange={handleClose} open={open} title={translate("variables.edit")}>
+      <Modal
+        lazyMount
+        onOpenChange={handleClose}
+        open={open}
+        title={translate("variables.edit")}
+        unmountOnExit
+      >
         <VariableForm
           error={error}
           initialVariable={initialVariableValue}
