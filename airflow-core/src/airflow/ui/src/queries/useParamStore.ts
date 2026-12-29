@@ -21,6 +21,7 @@ import { create } from "zustand";
 import { getEnumValueKey } from "src/components/FlexibleForm/getEnumValueKey";
 
 import type { ParamsSpec, ParamSpec, ParamValue } from "src/queries/useDagParams";
+import { formatJsonText, jsonFields } from "src/utils/formatJsonText";
 import { getParamOptions } from "src/utils/paramOptions";
 
 export const paramPlaceholder: ParamSpec = {
@@ -72,28 +73,52 @@ const clearStaleValues = (paramsDict: ParamsSpec, defaults: ParamsSpec): ParamsS
   return result;
 };
 
-const buildConf = (paramsDict: ParamsSpec) =>
+export const buildConf = (paramsDict: ParamsSpec) =>
   JSON.stringify(
     Object.fromEntries(Object.entries(paramsDict).map(([key, { value }]) => [key, value])),
     undefined,
     2,
   );
 
+type JsonEdit = { name: string; text: string };
+
+const buildExtra = (params: ParamsSpec, fields: Map<string, string>, edit?: JsonEdit) => {
+  const entries = Object.entries(params).flatMap(([key, { value }]) => {
+    const serialized = JSON.stringify(value);
+
+    if (!serialized) {
+      return [];
+    }
+
+    const raw = edit?.name === key ? edit.text : fields.get(key);
+    const unchanged =
+      raw !== undefined &&
+      JSON.stringify(JSON.parse(raw)) === serialized &&
+      (value !== null || raw === "null");
+
+    return `${JSON.stringify(key)}:${unchanged ? raw : serialized}`;
+  });
+
+  return formatJsonText(`{${entries.join(",")}}`);
+};
+
 type FormStore = {
   conf: string;
   disabled: boolean;
+  fields?: Map<string, string>;
   initialParamDict: ParamsSpec;
   paramsDict: ParamsSpec;
   setConf: (confString: string) => void;
   setDisabled: (disabled: boolean) => void;
   setInitialParamDict: (newParamsDict: ParamsSpec) => void;
-  setParamsDict: (newParamsDict: ParamsSpec) => void;
+  setParamsDict: (newParamsDict: ParamsSpec, edit?: JsonEdit) => void;
 };
 
-const createParamStore = () =>
+const createParamStore = (namespace: string) =>
   create<FormStore>((set) => ({
     conf: "{}",
     disabled: false,
+    fields: namespace === "connection" ? new Map() : undefined,
     initialParamDict: {},
     paramsDict: {},
 
@@ -144,8 +169,17 @@ const createParamStore = () =>
         const parsedParamsDict: ParamsSpec = Object.fromEntries(updatedParamsDictEntries);
         const updatedParamsDict = clearStaleValues(parsedParamsDict, state.initialParamDict);
 
+        const fields = state.fields && jsonFields(confString);
+        const conf =
+          updatedParamsDict === parsedParamsDict
+            ? confString
+            : fields
+              ? buildExtra(updatedParamsDict, fields)
+              : buildConf(updatedParamsDict);
+
         return {
-          conf: updatedParamsDict === parsedParamsDict ? confString : buildConf(updatedParamsDict),
+          conf,
+          fields: fields && (conf === confString ? fields : jsonFields(conf)),
           paramsDict: updatedParamsDict,
         };
       }),
@@ -154,14 +188,14 @@ const createParamStore = () =>
 
     setInitialParamDict: (newParamsDict: ParamsSpec) => set(() => ({ initialParamDict: newParamsDict })),
 
-    setParamsDict: (newParamsDict: ParamsSpec) =>
+    setParamsDict: (newParamsDict: ParamsSpec, edit?: JsonEdit) =>
       set((state) => {
         const paramsDict = clearStaleValues(newParamsDict, state.initialParamDict);
-        const newConf = buildConf(paramsDict);
+        const newConf = state.fields ? buildExtra(paramsDict, state.fields, edit) : buildConf(paramsDict);
 
         return state.conf === newConf && JSON.stringify(state.paramsDict) === JSON.stringify(paramsDict)
           ? {}
-          : { conf: newConf, paramsDict };
+          : { conf: newConf, fields: state.fields && jsonFields(newConf), paramsDict };
       }),
   }));
 
@@ -169,7 +203,7 @@ const stores = new Map<string, ReturnType<typeof createParamStore>>();
 
 export const useParamStore = (namespace = "default") => {
   if (!stores.has(namespace)) {
-    stores.set(namespace, createParamStore());
+    stores.set(namespace, createParamStore(namespace));
   }
 
   const store = stores.get(namespace);

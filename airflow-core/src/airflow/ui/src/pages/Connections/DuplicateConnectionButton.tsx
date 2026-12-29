@@ -25,6 +25,7 @@ import type { ConnectionResponse } from "openapi/requests/types.gen";
 import { Alert, IconButton, Modal } from "src/system-components";
 
 import { useAddConnection } from "src/queries/useAddConnection";
+import { readConnectionExtra } from "src/utils/formatJsonText";
 
 import ConnectionForm from "./ConnectionForm";
 import type { ConnectionBody } from "./Connections";
@@ -43,27 +44,14 @@ const DuplicateConnectionButton = ({ connection, disabled }: Props) => {
   const { onClose, onOpen, open } = useDisclosure();
   const { addConnection, error, isPending } = useAddConnection({ onSuccessConfirm: onClose });
 
-  let hasRedactedValues = connection.password === REDACTED;
-  const extra =
-    connection.extra === "" || connection.extra === null
-      ? "{}"
-      : JSON.stringify(
-          JSON.parse(connection.extra, (_key, value: unknown) => {
-            if (value === REDACTED) {
-              hasRedactedValues = true;
-
-              return undefined;
-            }
-
-            return value;
-          }),
-        );
+  const extra = readConnectionExtra(open ? connection.extra : null, REDACTED);
+  const hasRedactedValues = connection.password === REDACTED || extra?.omitted;
 
   const initialConnection: ConnectionBody = {
     conn_type: connection.conn_type,
     connection_id: "",
     description: connection.description ?? "",
-    extra,
+    extra: extra?.text ?? "{}",
     host: connection.host ?? "",
     login: connection.login ?? "",
     password: connection.password === REDACTED ? "" : (connection.password ?? ""),
@@ -84,15 +72,19 @@ const DuplicateConnectionButton = ({ connection, disabled }: Props) => {
         title={translate("connections.duplicate")}
         unmountOnExit
       >
-        {hasRedactedValues ? (
+        {extra && hasRedactedValues ? (
           <Alert status="info">{translate("connections.form.helperTextForDuplicatedRedactedFields")}</Alert>
         ) : undefined}
-        <ConnectionForm
-          error={error}
-          initialConnection={initialConnection}
-          isPending={isPending}
-          mutateConnection={addConnection}
-        />
+        {extra ? (
+          <ConnectionForm
+            error={error}
+            initialConnection={initialConnection}
+            isPending={isPending}
+            mutateConnection={addConnection}
+          />
+        ) : (
+          <Alert status="error">{translate("variables.form.invalidJson")}</Alert>
+        )}
       </Modal>
     </>
   );

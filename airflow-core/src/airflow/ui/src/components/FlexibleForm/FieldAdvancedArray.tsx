@@ -19,16 +19,18 @@
 import { useTranslation } from "react-i18next";
 
 import { paramPlaceholder, useParamStore } from "src/queries/useParamStore";
+import { formatJsonText, isIntegerArray } from "src/utils/formatJsonText";
 
 import type { FlexibleFormElementProps } from ".";
 import { JsonEditor } from "../JsonEditor";
 
 export const FieldAdvancedArray = ({ name, namespace = "default", onUpdate }: FlexibleFormElementProps) => {
   const { t: translate } = useTranslation("components");
-  const { disabled, paramsDict, setParamsDict } = useParamStore(namespace);
+  const { disabled, fields, paramsDict, setParamsDict } = useParamStore(namespace);
   const param = paramsDict[name] ?? paramPlaceholder;
   // Determine the expected type based on schema
-  const expectedType = param.schema.items?.type ?? "object";
+  const raw = fields?.get(name);
+  const expectedType = param.schema.items?.type ?? (fields ? undefined : "object");
 
   const handleChange = (value: string) => {
     if (value === "") {
@@ -37,6 +39,7 @@ export const FieldAdvancedArray = ({ name, namespace = "default", onUpdate }: Fl
         paramsDict[name].value = null;
       }
       setParamsDict(paramsDict);
+      onUpdate(value);
     } else {
       try {
         const parsedValue = JSON.parse(value) as unknown;
@@ -47,8 +50,15 @@ export const FieldAdvancedArray = ({ name, namespace = "default", onUpdate }: Fl
           return;
         }
 
+        if (expectedType === "integer" && !isIntegerArray(value)) {
+          onUpdate(
+            undefined,
+            translate("flexibleForm.validationErrorArrayElement", { type: "integer", values: value }),
+          );
+
+          return;
+        }
         if (expectedType === "number" && !parsedValue.every((item) => typeof item === "number")) {
-          // Ensure all elements in the array are numbers
           onUpdate(undefined, translate("flexibleForm.validationErrorArrayNotNumbers"));
 
           return;
@@ -66,8 +76,9 @@ export const FieldAdvancedArray = ({ name, namespace = "default", onUpdate }: Fl
           paramsDict[name].value = parsedValue;
         }
 
-        setParamsDict(paramsDict);
-        onUpdate(String(parsedValue));
+        setParamsDict(paramsDict, fields ? { name, text: value } : undefined);
+        // An explicit [] is present even though String([]) is empty.
+        onUpdate(fields ? value : String(parsedValue));
       } catch (_error) {
         onUpdate(undefined, expectedType === "number" ? String(_error).replace("JSON", "Array") : _error);
       }
@@ -79,7 +90,7 @@ export const FieldAdvancedArray = ({ name, namespace = "default", onUpdate }: Fl
       editable={!disabled}
       id={`element_${name}`}
       onChange={handleChange}
-      value={JSON.stringify(param.value ?? [], undefined, 2)}
+      value={raw && raw !== "null" ? formatJsonText(raw) : JSON.stringify(param.value ?? [], undefined, 2)}
     />
   );
 };

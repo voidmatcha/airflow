@@ -104,7 +104,7 @@ export const useEditConnection = (
         ...requestBody,
         conn_type: requestBody.conn_type,
         connection_id: initialConnection.connection_id,
-        extra: requestBody.extra === "{}" ? undefined : requestBody.extra,
+        extra: requestBody.extra === initialConnection.extra ? undefined : requestBody.extra,
         port: requestBody.port === "" ? null : Number(requestBody.port),
         team_name: teamName,
       },

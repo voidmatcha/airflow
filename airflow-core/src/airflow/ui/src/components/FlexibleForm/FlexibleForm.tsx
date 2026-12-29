@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Heading, Icon, Stack, StackSeparator, Text } from "@chakra-ui/react";
 import { MdError } from "react-icons/md";
@@ -71,6 +71,7 @@ export type FlexibleFormProps = {
   readonly flexibleFormDefaultSection: string;
   readonly initialParamsDict: { paramsDict: ParamsSpec };
   readonly isHITL?: boolean;
+  readonly jsonRevision?: number;
   readonly key?: string;
   readonly namespace?: string;
   readonly setError: (error: boolean) => void;
@@ -83,6 +84,7 @@ export const FlexibleForm = ({
   flexibleFormDefaultSection,
   initialParamsDict,
   isHITL,
+  jsonRevision = 0,
   namespace = "default",
   setError,
   subHeader,
@@ -91,6 +93,13 @@ export const FlexibleForm = ({
   const processedSections = new Map();
   const [sectionError, setSectionError] = useState<Map<string, boolean>>(new Map());
   const [hasValidationError, setHasValidationError] = useState(false);
+  const invalidFields = useRef(new Set<string>());
+
+  // Replacing the JSON document discards local drafts and their validation errors.
+  useEffect(() => {
+    invalidFields.current.clear();
+    setHasValidationError(false);
+  }, [jsonRevision]);
 
   useEffect(() => {
     // Initialize paramsDict and initialParamDict when modal opens
@@ -122,12 +131,19 @@ export const FlexibleForm = ({
     setDisabled(disabled ?? false);
   }, [disabled, setDisabled]);
 
-  const onUpdate = (_value?: string, error?: unknown) => {
+  const onUpdate = (name: string, error?: unknown) => {
     const newSectionError = computeSectionErrors(params, flexibleFormDefaultSection);
 
-    setHasValidationError(Boolean(error));
+    if (namespace === "connection" && error) {
+      invalidFields.current.add(name);
+    } else {
+      invalidFields.current.delete(name);
+    }
+    const invalid = Boolean(error) || invalidFields.current.size > 0;
+
+    setHasValidationError(invalid);
     setSectionError(newSectionError);
-    setError(Boolean(error) || newSectionError.size > 0);
+    setError(invalid || newSectionError.size > 0);
   };
 
   return Object.keys(params).length > 0 ? (
@@ -160,7 +176,12 @@ export const FlexibleForm = ({
                     (currentSection === flexibleFormDefaultSection && !param.schema.section),
                 )
                 .map(([name]) => (
-                  <Row key={name} name={name} namespace={namespace} onUpdate={onUpdate} />
+                  <Row
+                    key={`${jsonRevision}:${name}`}
+                    name={name}
+                    namespace={namespace}
+                    onUpdate={(_, error) => onUpdate(name, error)}
+                  />
                 ))}
             </Stack>
           </FlatSection>

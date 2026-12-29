@@ -57,3 +57,115 @@ export const formatJsonText = (text: string): string => {
 
   return result;
 };
+
+// Keep the value tokens of each top-level field. A provider form edits one field at a time,
+// and serializing the other fields through JS numbers can change their values.
+export const jsonFields = (text: string) => {
+  const tokens = text.match(TOKEN) ?? [];
+  const fields = new Map<string, string>();
+  let depth = 0;
+  let start = 0;
+
+  for (const [index, token] of tokens.entries()) {
+    if (depth === 1 && token === ":") {
+      start = index + 1;
+    } else if (depth === 1 && (token === "," || token === "}") && start > 0) {
+      fields.set(JSON.parse(tokens[start - 2] ?? "") as string, tokens.slice(start, index).join(""));
+    }
+    if (token === "{" || token === "[") {
+      depth += 1;
+    } else if (token === "}" || token === "]") {
+      depth -= 1;
+    }
+  }
+
+  return fields;
+};
+
+// Match JSON.parse's reviver semantics without converting numeric literals to JS numbers.
+// Omit matching object properties, but keep array positions by replacing matches with null.
+export const omitJsonString = (text: string, value: string) => {
+  JSON.parse(text);
+  const tokens = text.match(TOKEN) ?? [];
+  const kept: Array<string> = [];
+  const keys: Array<Set<string>> = [];
+  let omitted = false;
+
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index] ?? "";
+
+    // Dropping a masked duplicate would silently restore the earlier value.
+    if (token === "{") {
+      keys.push(new Set());
+    } else if (token === "}") {
+      keys.pop();
+    } else if (tokens[index + 1] === ":") {
+      const key = JSON.parse(token) as string;
+      const current = keys.at(-1);
+
+      if (current?.has(key)) {
+        throw new SyntaxError("Duplicate key in connection extra");
+      }
+      current?.add(key);
+    }
+
+    if (tokens[index + 1] === ":" || !token.startsWith('"') || JSON.parse(token) !== value) {
+      kept.push(token);
+      continue;
+    }
+
+    omitted = true;
+    if (tokens[index - 1] === ":") {
+      kept.splice(-2); // Remove the key and colon, and one adjacent comma if present.
+      if (kept.at(-1) === ",") {
+        kept.pop();
+      } else if (tokens[index + 1] === ",") {
+        index += 1;
+      }
+    } else {
+      kept.push("null");
+    }
+  }
+
+  return { omitted, text: formatJsonText(kept.join("")) };
+};
+
+// An invalid Extra cannot be copied safely, especially if it contains masked fields.
+export const readConnectionExtra = (extra: string | null, redacted?: string) => {
+  const text = extra?.trim() ? extra.trim() : "{}";
+
+  if (!text.startsWith("{")) {
+    return undefined;
+  }
+
+  try {
+    return redacted === undefined
+      ? { omitted: false, text: formatJsonText(text) }
+      : omitJsonString(text, redacted);
+  } catch {
+    return undefined;
+  }
+};
+
+// Check the decimal digits before conversion to Number can round a fraction to an integer.
+// The input is a JSON number token or a number input's value (which can start with ".").
+export const isIntegerText = (text: string) => {
+  const [coefficient = "", exponent = "0"] = text.trim().split(/[eE]/u);
+  const digits = coefficient.replace("-", "").replace(".", "");
+  const point = coefficient.indexOf(".");
+  const decimals = point < 0 ? 0 : coefficient.length - point - 1;
+  let end = digits.length;
+
+  while (end > 0 && digits[end - 1] === "0") {
+    end -= 1;
+  }
+
+  return end === 0 || Number(exponent) >= decimals - (digits.length - end);
+};
+
+// The caller has already parsed the JSON. Only a flat list of numeric tokens is valid here.
+export const isIntegerArray = (text: string) => {
+  const items = text.trim().slice(1, -1).trim();
+
+  return items === "" || items.split(",").every((item) => /^-?\d/u.test(item.trim()) && isIntegerText(item));
+};

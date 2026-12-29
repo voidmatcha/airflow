@@ -16,7 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useDisclosure } from "@chakra-ui/react";
+import { useState } from "react";
+
 import { useTranslation } from "react-i18next";
 import { FiEdit } from "react-icons/fi";
 
@@ -25,6 +26,7 @@ import type { ConnectionResponse } from "openapi/requests/types.gen";
 import { Modal, IconButton } from "src/system-components";
 
 import { useEditConnection } from "src/queries/useEditConnection";
+import { readConnectionExtra } from "src/utils/formatJsonText";
 
 import ConnectionForm from "./ConnectionForm";
 import type { ConnectionBody } from "./Connections";
@@ -34,14 +36,19 @@ type Props = {
   readonly disabled: boolean;
 };
 
-const EditConnectionButton = ({ connection, disabled }: Props) => {
+const EditConnectionButton = ({ connection: current, disabled }: Props) => {
   const { t: translate } = useTranslation("admin");
-  const { onClose, onOpen, open } = useDisclosure();
+  // A list refresh must not change the draft or the baseline used for the update mask.
+  const [editing, setEditing] = useState<ConnectionResponse>();
+  const connection = editing ?? current;
+  const open = editing !== undefined;
+  const onClose = () => setEditing(undefined);
+  const extra = readConnectionExtra(open ? connection.extra : null);
   const initialConnectionValue: ConnectionBody = {
     conn_type: connection.conn_type,
     connection_id: connection.connection_id,
     description: connection.description ?? "",
-    extra: connection.extra === "" || connection.extra === null ? "{}" : connection.extra,
+    extra: extra?.text ?? connection.extra ?? "{}",
     host: connection.host ?? "",
     login: connection.login ?? "",
     password: connection.password ?? "",
@@ -60,7 +67,11 @@ const EditConnectionButton = ({ connection, disabled }: Props) => {
 
   return (
     <>
-      <IconButton disabled={disabled} label={translate("connections.edit")} onClick={onOpen}>
+      <IconButton
+        disabled={disabled}
+        label={translate("connections.edit")}
+        onClick={() => setEditing(current)}
+      >
         <FiEdit />
       </IconButton>
       <Modal
@@ -76,6 +87,7 @@ const EditConnectionButton = ({ connection, disabled }: Props) => {
           isEditMode
           isPending={isPending}
           mutateConnection={editConnection}
+          repairExtra={!extra}
         />
       </Modal>
     </>

@@ -18,7 +18,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { formatJsonText } from "./formatJsonText";
+import { formatJsonText, isIntegerText, jsonFields, omitJsonString } from "./formatJsonText";
 
 describe("formatJsonText", () => {
   it.each([
@@ -42,5 +42,47 @@ describe("formatJsonText", () => {
 
   it("throws on invalid JSON", () => {
     expect(() => formatJsonText('{"a":')).toThrow(SyntaxError);
+  });
+});
+
+describe("jsonFields", () => {
+  it("keeps nested numbers and ignores punctuation inside strings", () => {
+    const fields = jsonFields(
+      String.raw`{"key\":,":[1.0, {"id": 1234567890123456789}], "str":"},:","last":-0}`,
+    );
+
+    expect([...fields]).toEqual([
+      ['key":,', '[1.0,{"id":1234567890123456789}]'],
+      ["str", '"},:"'],
+      ["last", "-0"],
+    ]);
+  });
+});
+
+describe("omitJsonString", () => {
+  it.each([
+    '{"first":"***","middle":"***","last":"***"}',
+    '{"a":1,"b":"***","c":2,"d":"***","e":"***"}',
+    String.raw`{"***":"keep","a":"\u002a**","b":[1,"***",{"c":"***"}]}`,
+    '{"nested":{"***":"visible","k":"***"},"keep":"prefix ***"}',
+    '{"***":"not a masked value"}',
+  ])("matches the redaction reviver for %s", (text) => {
+    const result = omitJsonString(text, "***");
+    const expected = JSON.parse(text, (_key, value: unknown) =>
+      value === "***" ? undefined : value,
+    ) as unknown;
+
+    expect(result.text).toBe(JSON.stringify(expected, undefined, 2));
+    expect(result.omitted).toBe(result.text !== formatJsonText(text));
+  });
+});
+
+describe("isIntegerText", () => {
+  it.each(["1.0", "1.20e2", "-10e-1", "0.0e-400", "1234567890123456789", ".5e1"])("accepts %s", (value) => {
+    expect(isIntegerText(value)).toBe(true);
+  });
+
+  it.each(["1.0000000000000001", "9007199254740992.5", "-1e-400", ".5", "12e-2"])("rejects %s", (value) => {
+    expect(isIntegerText(value)).toBe(false);
   });
 });

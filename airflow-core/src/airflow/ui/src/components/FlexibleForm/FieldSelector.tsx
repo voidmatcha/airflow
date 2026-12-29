@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useContext } from "react";
+import { useContext, useState } from "react";
 
 import { TriggerObjectInput } from "src/context/TriggerObjectInput";
 import type { ParamSchema, ParamSpec } from "src/queries/useDagParams";
@@ -108,6 +108,8 @@ const isFieldTime = (fieldType: string, fieldSchema: ParamSchema) =>
   fieldType === "string" && fieldSchema.format === "time";
 
 export const FieldSelector = ({ name, namespace = "default", onUpdate }: FlexibleFormElementProps) => {
+  // Clearing an inferred number must not unmount the focused input while replacing its contents.
+  const [editingNumber, setEditingNumber] = useState(false);
   const triggerInput = useContext(TriggerObjectInput);
   // FUTURE: Add support for other types as described in AIP-68 via Plugins
   const { initialParamDict, paramsDict } = useParamStore(namespace);
@@ -142,6 +144,12 @@ export const FieldSelector = ({ name, namespace = "default", onUpdate }: Flexibl
     return <FieldDropdown name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else if (isFieldMultiSelect(fieldType, param.schema)) {
     return <FieldMultiSelect name={name} namespace={namespace} onUpdate={onUpdate} />;
+  } else if (
+    namespace === "connection" &&
+    fieldType === "array" &&
+    (param.schema.items?.type === "number" || param.schema.items?.type === "integer")
+  ) {
+    return <FieldAdvancedArray name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else if (isFieldArray(fieldType, param.schema)) {
     return <FieldArray name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else if (isFieldAdvancedArray(fieldType, param.schema)) {
@@ -154,8 +162,15 @@ export const FieldSelector = ({ name, namespace = "default", onUpdate }: Flexibl
     }
 
     return <FieldObject name={name} namespace={namespace} onUpdate={onUpdate} />;
-  } else if (isFieldNumber(fieldType)) {
-    return <FieldNumber name={name} namespace={namespace} onUpdate={onUpdate} />;
+  } else if (isFieldNumber(fieldType) || (editingNumber && currentParam?.value === null)) {
+    return (
+      <FieldNumber
+        name={name}
+        namespace={namespace}
+        onEditingChange={namespace === "connection" && !param.schema.type ? setEditingNumber : undefined}
+        onUpdate={onUpdate}
+      />
+    );
   } else if (isFieldDuration(fieldType, param.schema)) {
     return <FieldDuration name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else if (isFieldMultilineText(fieldType, param.schema)) {

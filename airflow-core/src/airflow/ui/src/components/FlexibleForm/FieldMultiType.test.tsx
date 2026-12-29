@@ -29,6 +29,7 @@ type ParamEntry = {
 };
 const mockParamsDict: Record<string, ParamEntry> = {};
 const mockSetParamsDict = vi.fn();
+let mockFields: Map<string, string> | undefined;
 
 vi.mock("src/queries/useParamStore", () => ({
   paramPlaceholder: {
@@ -37,6 +38,7 @@ vi.mock("src/queries/useParamStore", () => ({
   },
   useParamStore: () => ({
     disabled: false,
+    fields: mockFields,
     paramsDict: mockParamsDict,
     setParamsDict: mockSetParamsDict,
   }),
@@ -49,6 +51,68 @@ describe("FieldMultiType", () => {
       delete mockParamsDict[key];
     });
     mockSetParamsDict.mockClear();
+    mockFields = undefined;
+  });
+
+  describe("connection numeric precision", () => {
+    it.each(["1234567890123456789", "1234567890123456788", "1e400", "1.2300000000000000001"])(
+      "preserves the numeric token %s for number schemas",
+      (value) => {
+        mockFields = new Map([["test_param", "1234567890123456789"]]);
+        mockParamsDict.test_param = {
+          schema: { type: ["number", "string"] },
+          value: Number("1234567890123456789"),
+        };
+        const onUpdate = vi.fn();
+
+        render(<FieldMultiType name="test_param" namespace="connection" onUpdate={onUpdate} />, {
+          wrapper: Wrapper,
+        });
+        expect(screen.getByRole("textbox")).toHaveProperty("value", "1234567890123456789");
+        // A distinct token can round to exactly the same JavaScript number.
+        fireEvent.change(screen.getByRole("textbox"), { target: { value: ` ${value} ` } });
+        expect(mockSetParamsDict).toHaveBeenCalledWith(mockParamsDict, { name: "test_param", text: value });
+        expect(onUpdate).toHaveBeenCalledWith(` ${value} `);
+      },
+    );
+
+    it.each(["1234567890123456789", "1.000e20"])("preserves exact integers %s", (value) => {
+      mockFields = new Map();
+      mockParamsDict.test_param = { schema: { type: ["integer", "string"] }, value: 42 };
+      render(<FieldMultiType name="test_param" namespace="connection" onUpdate={vi.fn()} />, {
+        wrapper: Wrapper,
+      });
+      fireEvent.change(screen.getByRole("textbox"), { target: { value } });
+      expect(mockSetParamsDict).toHaveBeenCalledWith(mockParamsDict, { name: "test_param", text: value });
+    });
+
+    it.each(["9007199254740992.5", "1.0000000000000000001", "1e-400"])(
+      "keeps a rounded fraction %s as a string when allowed",
+      (value) => {
+        mockFields = new Map();
+        mockParamsDict.test_param = { schema: { type: ["integer", "string"] }, value: 42 };
+        render(<FieldMultiType name="test_param" namespace="connection" onUpdate={vi.fn()} />, {
+          wrapper: Wrapper,
+        });
+        fireEvent.change(screen.getByRole("textbox"), { target: { value } });
+        expect(mockParamsDict.test_param.value).toBe(value);
+        expect(mockSetParamsDict).toHaveBeenCalledWith(mockParamsDict, undefined);
+      },
+    );
+
+    it("rejects a rounded fraction when strings are forbidden", () => {
+      mockFields = new Map();
+      mockParamsDict.test_param = { schema: { type: ["integer", "object"] }, value: 42 };
+      const onUpdate = vi.fn();
+
+      render(<FieldMultiType name="test_param" namespace="connection" onUpdate={onUpdate} />, {
+        wrapper: Wrapper,
+      });
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "9007199254740992.5" } });
+      expect(mockParamsDict.test_param.value).toBe(42);
+      expect(onUpdate).toHaveBeenCalledWith("", expect.stringContaining("integer"));
+      expect(screen.getByRole("textbox")).toHaveProperty("value", "9007199254740992.5");
+    });
   });
 
   describe("display", () => {

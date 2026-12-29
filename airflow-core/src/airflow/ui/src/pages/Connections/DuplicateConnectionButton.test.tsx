@@ -36,7 +36,13 @@ vi.mock("src/queries/useAddConnection", () => ({
 
 vi.mock("src/queries/useConnectionTypeMeta", () => ({
   useConnectionTypeMeta: () => ({
-    formattedData: {},
+    formattedData: {
+      postgres: {
+        extra_fields: {
+          region: { description: null, schema: { title: "Region", type: "string" }, value: "eu" },
+        },
+      },
+    },
     hookNames: { postgres: "Postgres" },
     isPending: false,
     keysList: ["postgres"],
@@ -84,6 +90,28 @@ describe("DuplicateConnectionButton", () => {
     mockAddConnection.mockClear();
   });
 
+  it.each(["invalid", "null", "[]", '{"nested":{"a":"old","a":"***"}}'])(
+    "blocks invalid Extra %s without creating a copy",
+    async (extra) => {
+      render(<DuplicateConnectionButton connection={{ ...baseConnection, extra }} disabled={false} />, {
+        wrapper: Wrapper,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Duplicate Connection" }));
+      expect(await screen.findByText("Invalid JSON")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Save/u })).not.toBeInTheDocument();
+      expect(mockAddConnection).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([null, '{"token":"***"}', "  "])(
+    "keeps empty Extra free of provider defaults when copying %s",
+    async (extra) => {
+      const body = await duplicate({ ...baseConnection, extra });
+
+      expect(body.extra).toBe("{}");
+    },
+  );
+
   it("creates a connection under the new id with the copied values", async () => {
     const body = await duplicate(baseConnection);
 
@@ -98,6 +126,19 @@ describe("DuplicateConnectionButton", () => {
       schema: "public",
     });
     expect(screen.queryByText(/are not copied/u)).not.toBeInTheDocument();
+  });
+
+  it("keeps exact numbers when removing redacted fields from a copy", async () => {
+    const body = await duplicate({
+      ...baseConnection,
+      extra:
+        '{"token":"***","id":1234567890123456789,"nested":{"id":1234567890123456788,"password":"***"},"list":["***",1.0]}',
+    });
+
+    expect(body.extra?.replaceAll(/\s/gu, "")).toBe(
+      '{"id":1234567890123456789,"nested":{"id":1234567890123456788},"list":[null,1.0]}',
+    );
+    expect(screen.getByText(/are not copied/u)).toBeInTheDocument();
   });
 
   it("does not copy redacted values", async () => {

@@ -22,22 +22,25 @@ import { Textarea } from "@chakra-ui/react";
 
 import type { ParamValue } from "src/queries/useDagParams";
 import { paramPlaceholder, useParamStore } from "src/queries/useParamStore";
+import { formatJsonText, isIntegerText } from "src/utils/formatJsonText";
 
 import type { FlexibleFormElementProps } from ".";
 
-const matchesSchemaType = (parsed: unknown, types: Array<string | undefined>): boolean => {
+const matchesSchemaType = (parsed: unknown, types: Array<string | undefined>, text?: string): boolean => {
   const valueType = Array.isArray(parsed) ? "array" : parsed === null ? "null" : typeof parsed;
 
   return types.some(
     (type) =>
       type === valueType ||
       // JSON Schema "integer" is a subtype of "number"; exclude floats that JSON.parse accepts.
-      (type === "integer" && valueType === "number" && Number.isInteger(parsed)),
+      (type === "integer" &&
+        valueType === "number" &&
+        (text === undefined ? Number.isInteger(parsed) : isIntegerText(text))),
   );
 };
 
 export const FieldMultiType = ({ name, namespace = "default", onUpdate }: FlexibleFormElementProps) => {
-  const { disabled, paramsDict, setParamsDict } = useParamStore(namespace);
+  const { disabled, fields, paramsDict, setParamsDict } = useParamStore(namespace);
   const param = paramsDict[name] ?? paramPlaceholder;
 
   // Tracks raw user input so the textarea doesn't snap back to the last valid value while the
@@ -48,12 +51,15 @@ export const FieldMultiType = ({ name, namespace = "default", onUpdate }: Flexib
   const nonNullTypes = schemaTypes.filter((type): type is string => Boolean(type));
   const stringIsAllowed = nonNullTypes.includes("string");
 
+  const raw = fields?.get(name);
   const storedDisplay =
     param.value === null
       ? ""
       : typeof param.value === "string"
         ? param.value
-        : JSON.stringify(param.value, undefined, 2);
+        : raw === undefined
+          ? JSON.stringify(param.value, undefined, 2)
+          : formatJsonText(raw);
 
   const displayValue = inputText ?? storedDisplay;
 
@@ -80,7 +86,7 @@ export const FieldMultiType = ({ name, namespace = "default", onUpdate }: Flexib
     try {
       const parsed = JSON.parse(value) as ParamValue;
 
-      if (matchesSchemaType(parsed, nonNullTypes)) {
+      if (matchesSchemaType(parsed, nonNullTypes, fields ? value : undefined)) {
         resolved = parsed;
         matched = true;
       }
@@ -97,7 +103,10 @@ export const FieldMultiType = ({ name, namespace = "default", onUpdate }: Flexib
     if (matched) {
       paramsDict[name].value = resolved;
       setInputText(null);
-      setParamsDict(paramsDict);
+      setParamsDict(
+        paramsDict,
+        fields && typeof resolved !== "string" ? { name, text: value.trim() } : undefined,
+      );
       onUpdate(value);
     } else {
       // Don't overwrite the last valid stored value; keep the typed text visible and signal the error.

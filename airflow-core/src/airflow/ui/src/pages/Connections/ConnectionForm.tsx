@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Input, Button, Box, Spacer, HStack, Field, Heading, Stack, VStack, Spinner } from "@chakra-ui/react";
 import { Select } from "chakra-react-select";
@@ -33,7 +33,8 @@ import { TeamSelector } from "src/components/TeamSelector.tsx";
 
 import { useConfig } from "src/queries/useConfig.tsx";
 import { useConnectionTypeMeta } from "src/queries/useConnectionTypeMeta";
-import { useParamStore } from "src/queries/useParamStore";
+import { buildConf, useParamStore } from "src/queries/useParamStore";
+import { formatJsonText, isIntegerArray, isIntegerText, jsonFields } from "src/utils/formatJsonText";
 
 import StandardFields from "./ConnectionStandardFields";
 import type { ConnectionBody } from "./Connections";
@@ -44,6 +45,7 @@ type AddConnectionFormProps = {
   readonly isEditMode?: boolean;
   readonly isPending: boolean;
   readonly mutateConnection: (requestBody: ConnectionBody) => void;
+  readonly repairExtra?: boolean;
 };
 
 const ConnectionForm = ({
@@ -52,15 +54,19 @@ const ConnectionForm = ({
   isEditMode = false,
   isPending,
   mutateConnection,
+  repairExtra = false,
 }: AddConnectionFormProps) => {
-  const [errors, setErrors] = useState<{ conf?: string }>({});
+  const [repairedExtra, setRepairedExtra] = useState<string>();
+  const initialExtra = repairedExtra ?? initialConnection.extra;
+  const repairing = repairExtra && repairedExtra === undefined;
+  const [jsonError, setJsonError] = useState<string>();
   const {
     formattedData: connectionTypeMeta,
     hookNames: hookNameMap,
     isPending: isMetaPending,
     keysList: connectionTypes,
   } = useConnectionTypeMeta();
-  const { conf: extra, setConf } = useParamStore();
+  const { conf, fields, setConf } = useParamStore("connection");
   const {
     control,
     formState: { isDirty, isValid },
@@ -72,14 +78,25 @@ const ConnectionForm = ({
     mode: "onBlur",
   });
 
-  const { t: translate } = useTranslation(["admin", "common"]);
+  const { t: translate } = useTranslation(["admin", "common", "components"]);
   const selectedConnType = watch("conn_type"); // Get the selected connection type
   const standardFields = connectionTypeMeta[selectedConnType]?.standard_fields ?? {};
   const paramsDic = { paramsDict: connectionTypeMeta[selectedConnType]?.extra_fields ?? {} };
+  const jsonEdited = useRef(false);
+  const [explicitlyEmpty, setExplicitlyEmpty] = useState<boolean>();
+  // FlexibleForm populates provider defaults even when the saved connection has no extra.
+  // Rendering those fields alone must not mark the connection as edited.
+  const extra =
+    (isEditMode || initialConnection.conn_type !== "") &&
+    (explicitlyEmpty ?? initialExtra === "{}") &&
+    conf === buildConf(paramsDic.paramsDict)
+      ? "{}"
+      : conf;
   const connectionTypeFieldsSection = translate("connections.form.connectionTypeFields", {
     connectionType: hookNameMap[selectedConnType] ?? selectedConnType,
   });
 
+  const [jsonRevision, setJsonRevision] = useState(0);
   const [formErrors, setFormErrors] = useState(false);
   const multiTeamEnabled = Boolean(useConfig("multi_team"));
 
@@ -87,50 +104,80 @@ const ConnectionForm = ({
     setValue("conn_type", selectedConnType, {
       shouldDirty: true,
     });
-    try {
-      setConf(JSON.stringify(JSON.parse(initialConnection.extra), undefined, 2));
-    } catch {
-      setConf(initialConnection.extra);
+    if (!repairing) {
+      jsonEdited.current = false;
+      setExplicitlyEmpty(undefined);
+      setConf(initialExtra);
     }
-  }, [selectedConnType, initialConnection, setConf, setValue]);
+  }, [selectedConnType, initialExtra, repairing, setConf, setValue]);
 
-  // Automatically reset form when conf is fetched
+  // An invalid JSON draft lives only in the editor, including across type changes.
   useEffect(() => {
+    if (repairing || jsonError) {
+      return;
+    }
     setValue("extra", extra, {
       shouldDirty: true,
     });
-  }, [extra, setValue]);
+  }, [extra, repairing, jsonError, setValue]);
 
   const onSubmit = (data: ConnectionBody) => {
     mutateConnection(data);
   };
 
-  // Check if extra fields have changed by comparing with initial connection
-  let isExtraFieldsDirty: boolean;
+  // Keep parseable drafts in sync even when a provider field is invalid.
+  // Recheck the original digits after edits from either input.
+  const integerError = (values: ReadonlyMap<string, string>) => {
+    for (const [name, raw] of values) {
+      const schema = paramsDic.paramsDict[name]?.schema;
+      const type = schema?.type;
+      const integer =
+        type === "integer" || (Array.isArray(type) && type.includes("integer") && !type.includes("number"));
 
-  try {
-    const initialParsed = JSON.parse(initialConnection.extra) as Record<string, unknown>;
-    const currentParsed = JSON.parse(extra) as Record<string, unknown>;
+      if (
+        (integer && /^-?\d/u.test(raw) && !isIntegerText(raw)) ||
+        (schema?.items?.type === "integer" && raw.startsWith("[") && !isIntegerArray(raw))
+      ) {
+        return translate("components:flexibleForm.validationErrorArrayElement", {
+          type: "integer",
+          values: name,
+        });
+      }
+    }
 
-    isExtraFieldsDirty = JSON.stringify(initialParsed) !== JSON.stringify(currentParsed);
-  } catch {
-    // If parsing fails, fall back to string comparison
-    isExtraFieldsDirty = extra !== initialConnection.extra;
-  }
+    return undefined;
+  };
+  const extraError =
+    jsonError ??
+    (!repairing && fields && extra !== initialConnection.extra ? integerError(fields) : undefined);
 
-  const validateAndPrettifyJson = (value: string) => {
+  const validateAndPrettifyJson = (value: string, commit = true) => {
     try {
-      setErrors((prev) => ({ ...prev, conf: undefined }));
+      setJsonError(undefined);
 
-      if (value.trim() === "") {
+      if (repairing && value === initialConnection.extra) {
         return value;
       }
 
-      const parsedJson = JSON.parse(value) as Record<string, unknown>;
-      const formattedJson = JSON.stringify(parsedJson, undefined, 2);
+      const formattedJson = value.trim() === "" ? "{}" : formatJsonText(value);
 
-      if (formattedJson !== extra) {
-        setConf(formattedJson); // Update only if the value is different
+      if (!formattedJson.startsWith("{")) {
+        setJsonError(translate("variables.form.invalidJson"));
+
+        return value;
+      }
+
+      if (repairing) {
+        const invalid = integerError(jsonFields(formattedJson));
+
+        setJsonError(invalid);
+        if (commit && !invalid) {
+          setRepairedExtra(formattedJson);
+        }
+      } else if (formattedJson !== extra || formErrors) {
+        setExplicitlyEmpty(formattedJson === "{}");
+        setJsonRevision((current) => current + 1);
+        setConf(formattedJson);
       }
 
       return formattedJson;
@@ -138,10 +185,7 @@ const ConnectionForm = ({
       const errorMessage =
         error_ instanceof Error ? error_.message : translate("common:error.defaultMessage");
 
-      setErrors((prev) => ({
-        ...prev,
-        conf: `Invalid JSON format: ${errorMessage}`,
-      }));
+      setJsonError(`Invalid JSON format: ${errorMessage}`);
 
       return value;
     }
@@ -216,13 +260,24 @@ const ConnectionForm = ({
               <Heading size="lg">{translate("connections.form.standardFields")}</Heading>
               <StandardFields control={control} standardFields={standardFields} />
             </Stack>
-            <FlexibleForm
-              flexibleFormDefaultSection={connectionTypeFieldsSection}
-              initialParamsDict={paramsDic}
-              setError={setFormErrors}
-              subHeader={isEditMode ? translate("connections.form.helperTextForRedactedFields") : undefined}
-            />
-            <Accordion.Root collapsible overflow="visible" size="lg" variant="enclosed">
+            {repairing ? null : (
+              <FlexibleForm
+                disabled={Boolean(jsonError)}
+                flexibleFormDefaultSection={connectionTypeFieldsSection}
+                initialParamsDict={paramsDic}
+                jsonRevision={jsonRevision}
+                namespace="connection"
+                setError={setFormErrors}
+                subHeader={isEditMode ? translate("connections.form.helperTextForRedactedFields") : undefined}
+              />
+            )}
+            <Accordion.Root
+              collapsible
+              defaultValue={repairing || jsonError ? ["extraJson"] : []}
+              overflow="visible"
+              size="lg"
+              variant="enclosed"
+            >
               <Accordion.Item key="extraJson" value="extraJson">
                 <Accordion.ItemTrigger cursor="button">
                   {translate("connections.form.extraFieldsJson")}
@@ -232,16 +287,25 @@ const ConnectionForm = ({
                     control={control}
                     name="extra"
                     render={({ field }) => (
-                      <Field.Root invalid={Boolean(errors.conf)}>
+                      <Field.Root invalid={Boolean(extraError)}>
                         <JsonEditor
                           onBlur={() => {
-                            field.onChange(validateAndPrettifyJson(field.value));
+                            if (jsonEdited.current) {
+                              field.onChange(validateAndPrettifyJson(field.value));
+                              jsonEdited.current = false;
+                            }
                             field.onBlur();
                           }}
-                          onChange={field.onChange}
+                          onChange={(value) => {
+                            jsonEdited.current = true;
+                            if (repairing) {
+                              validateAndPrettifyJson(value, false);
+                            }
+                            field.onChange(value);
+                          }}
                           value={field.value}
                         />
-                        {errors.conf ? <Field.ErrorText>{errors.conf}</Field.ErrorText> : undefined}
+                        {extraError ? <Field.ErrorText>{extraError}</Field.ErrorText> : undefined}
                         {isEditMode ? (
                           <Field.HelperText>
                             {translate("connections.form.helperTextForRedactedFields")}
@@ -263,9 +327,7 @@ const ConnectionForm = ({
         <HStack w="full">
           <Spacer />
           <Button
-            disabled={
-              Boolean(errors.conf) || formErrors || isPending || !isValid || (!isDirty && !isExtraFieldsDirty)
-            }
+            disabled={Boolean(extraError) || formErrors || isPending || !isValid || !isDirty}
             onClick={() => void handleSubmit(onSubmit)()}
           >
             <FiSave /> {translate("formActions.save")}
